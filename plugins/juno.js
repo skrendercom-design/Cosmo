@@ -2,11 +2,12 @@
 'use strict';
 
 const API_BASE = 'https://dropmail.me/api/graphql/-';
-const DROPMAIL_TOKEN = 'YOUR_DROPMAIL_TOKEN';
+const DROPMAIL_TOKEN = 'af_AQVrGPMAM_sTBvp7S1aINgysBJr39v8bLKUJwZMP';
 
 const sessions = new Map();
 
-async function reqJson(query) {
+// GRAPHQL REQUEST
+async function reqGraphQL(query) {
   const res = await fetch(API_BASE, {
     method: 'POST',
     headers: {
@@ -17,23 +18,33 @@ async function reqJson(query) {
     body: JSON.stringify({ query })
   });
 
-  const data = await res.json();
+  const responseText = await res.text();
+
+  let data;
+  try {
+    data = JSON.parse(responseText);
+  } catch {
+    throw new Error(`Invalid API response: HTTP ${res.status}`);
+  }
 
   if (!res.ok || data.errors?.length) {
+    const error = data.errors?.[0];
     throw new Error(
-      data.errors?.[0]?.message || `HTTP ${res.status}`
+      error?.message ||
+      `HTTP ${res.status}`
     );
   }
 
   if (!data.data) {
-    throw new Error('Invalid API response');
+    throw new Error('Invalid GraphQL response');
   }
 
   return data.data;
 }
 
+// CREATE TEMP MAIL
 async function createJunoMail() {
-  const data = await reqJson(`
+  const data = await reqGraphQL(`
     mutation {
       introduceSession(input: {
         withAddress: true,
@@ -63,21 +74,27 @@ async function createJunoMail() {
   };
 }
 
+// FETCH INBOX
 async function fetchMessages(sessionId) {
   const safeId = JSON.stringify(sessionId);
 
-  const data = await reqJson(`
+  const data = await reqGraphQL(`
     query {
       session(id: ${safeId}) {
         id
+        expiresAt
         mails {
           id
           fromAddr
           toAddr
           headerSubject
+          receivedAt
           text
           extracted {
             code
+            confirmLink
+            resetLink
+            tempPassword
           }
         }
       }
@@ -85,18 +102,25 @@ async function fetchMessages(sessionId) {
   `);
 
   if (!data.session) {
-    throw new Error('Session expired');
+    throw new Error('Session expired. Create a new email.');
   }
 
-  return data.session.mails || [];
+  const messages = data.session.mails || [];
+
+  return messages.sort((a, b) =>
+    new Date(b.receivedAt || 0) -
+    new Date(a.receivedAt || 0)
+  );
 }
 
+// SEND WHATSAPP MESSAGE
 async function sendText(message, text) {
   if (typeof message.reply === 'function') {
     return await message.reply(text);
   }
 
-  const jid = message.jid ||
+  const jid =
+    message.jid ||
     message.chat ||
     message.key?.remoteJid;
 
@@ -113,6 +137,7 @@ async function sendText(message, text) {
   }
 }
 
+// FIND SESSION
 function findJunoSession(chatId, targetEmail = null) {
   if (targetEmail) {
     return sessions.get(targetEmail.toLowerCase()) || null;
@@ -130,7 +155,6 @@ function findJunoSession(chatId, targetEmail = null) {
 }
 
 // CREATE JUNO EMAIL
-
 Cosmo(
   {
     pattern: 'juno',
@@ -139,14 +163,21 @@ Cosmo(
     type: 'tools'
   },
   async (message) => {
-    const chatId = message.jid ||
+    const chatId =
+      message.jid ||
       message.chat ||
       message.key?.remoteJid;
 
     try {
+      if (
+        !DROPMAIL_TOKEN.startsWith('af_')
+      ) {
+        throw new Error('Please configure your new DropMail af_ token');
+      }
+
       await sendText(
         message,
-        '⏳ Creating Your Temporary Email'
+        '⏳ Creating Your Temporary Email...'
       );
 
       const created = await createJunoMail();
@@ -160,7 +191,7 @@ Cosmo(
         message,
         `🖐🏻 JUNO TEMPMAIL CREATED!!\n\n` +
         `📧 Email: ${created.address}\n\n` +
-        `To check your inbox, send *.junoinbox*\n` +
+        `To check inbox, send *.junoinbox*\n` +
         `To check OTP, send *.junootp*\n\n` +
         `⚡ Powered by JUNO GAMER`
       );
@@ -175,7 +206,6 @@ Cosmo(
 );
 
 // CHECK JUNO INBOX
-
 Cosmo(
   {
     pattern: 'junoinbox',
@@ -184,7 +214,8 @@ Cosmo(
     type: 'tools'
   },
   async (message) => {
-    const chatId = message.jid ||
+    const chatId =
+      message.jid ||
       message.chat ||
       message.key?.remoteJid;
 
@@ -195,11 +226,15 @@ Cosmo(
     const arg1 = rawBody.split(/\s+/)[1]?.trim();
 
     try {
-      const targetEmail = arg1 && arg1.includes('@')
-        ? arg1.toLowerCase()
-        : null;
+      const targetEmail =
+        arg1 && arg1.includes('@')
+          ? arg1.toLowerCase()
+          : null;
 
-      const session = findJunoSession(chatId, targetEmail);
+      const session = findJunoSession(
+        chatId,
+        targetEmail
+      );
 
       if (!session?.sessionId) {
         await sendText(
@@ -214,7 +249,7 @@ Cosmo(
       if (!msgs.length) {
         await sendText(
           message,
-          `*JUNO INBOX*\n` +
+          `*JUNO INBOX*\n\n` +
           `Email: \`${session.address}\`\n\n` +
           `No new emails received yet.`
         );
@@ -223,14 +258,24 @@ Cosmo(
 
       const latest = msgs[0];
 
+      const fromAddr =
+        latest.fromAddr || 'Unknown';
+
+      const subject =
+        latest.headerSubject || '(No Subject)';
+
+      const bodyPreview =
+        (latest.text || '').trim().slice(0, 2500) ||
+        '(Empty)';
+
       await sendText(
         message,
         `*JUNO INBOX - LATEST MESSAGE*\n\n` +
         `To: \`${session.address}\`\n` +
-        `From: ${latest.fromAddr || 'Unknown'}\n` +
-        `Subject: ${latest.headerSubject || '(No Subject)'}\n` +
+        `From: ${fromAddr}\n` +
+        `Subject: ${subject}\n` +
         `Total Messages: ${msgs.length}\n\n` +
-        `${(latest.text || '').trim().slice(0, 800) || '(Empty)'}\n\n` +
+        `${bodyPreview}\n\n` +
         `⚡ JUNO GAMER`
       );
 
@@ -244,7 +289,6 @@ Cosmo(
 );
 
 // CHECK JUNO OTP
-
 Cosmo(
   {
     pattern: 'junootp',
@@ -253,7 +297,8 @@ Cosmo(
     type: 'tools'
   },
   async (message) => {
-    const chatId = message.jid ||
+    const chatId =
+      message.jid ||
       message.chat ||
       message.key?.remoteJid;
 
@@ -264,11 +309,15 @@ Cosmo(
     const arg1 = rawBody.split(/\s+/)[1]?.trim();
 
     try {
-      const targetEmail = arg1 && arg1.includes('@')
-        ? arg1.toLowerCase()
-        : null;
+      const targetEmail =
+        arg1 && arg1.includes('@')
+          ? arg1.toLowerCase()
+          : null;
 
-      const session = findJunoSession(chatId, targetEmail);
+      const session = findJunoSession(
+        chatId,
+        targetEmail
+      );
 
       if (!session?.sessionId) {
         await sendText(
@@ -283,7 +332,7 @@ Cosmo(
       if (!msgs.length) {
         await sendText(
           message,
-          `*JUNO OTP INBOX*\n` +
+          `*JUNO OTP INBOX*\n\n` +
           `Email: \`${session.address}\`\n\n` +
           `No OTP emails received yet.`
         );
@@ -292,19 +341,28 @@ Cosmo(
 
       const latest = msgs[0];
 
-      const extractedCode = latest.extracted?.code;
+      const body = latest.text || '';
 
-      const matches = (latest.text || '').match(/\b\d{4,8}\b/g);
+      const extractedCode =
+        latest.extracted?.code;
 
-      const otp = extractedCode ||
-        (matches ? [...new Set(matches)].join(', ') : 'OTP not found');
+      const matches = body.match(/\b\d{4,8}\b/g);
+
+      const otp =
+        extractedCode ||
+        (matches
+          ? [...new Set(matches)].join(', ')
+          : 'OTP not found');
+
+      const subject =
+        latest.headerSubject || '(No Subject)';
 
       await sendText(
         message,
         `*JUNO OTP*\n\n` +
         `📧 *Email:* \`${session.address}\`\n` +
-        `📌 *Subject:* ${latest.headerSubject || '(No Subject)'}\n` +
-        `🔐 *OTP:* ${otp}\n` +
+        `📌 *Subject:* ${subject}\n` +
+        `🔐 *OTP:* ${otp}\n\n` +
         `⚡ Powered by JUNO GAMER`
       );
 
