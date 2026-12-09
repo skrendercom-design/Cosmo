@@ -246,6 +246,7 @@
 ‎        `🔑 Password:\n${mail.password}\n\n` +
 ‎        `📥 Inbox: .junoinbox\n` +
 ‎        `🔐 OTP: .junootp\n\n` +
+‎        `⏳ Mailbox lifetime: 1 hour\n\n` +
 ‎        `⚡ Powered by JUNO MD\n` +
 ‎        `╰━━━━━━━━━━━━━━━━━━━━╯`
 ‎      );
